@@ -437,6 +437,9 @@ test('the project STATUS.md shows on top: what it is, what is left, what is done
       texts.indexOf('今の動き（このセッション）'),
     )
   }
+  const fresh = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await fresh.find({ type: 'Text', text: /^このプロジェクト/ }))?.props.color).toBe(undefined)
+  await fresh.unmount()
   expect(await project()).toEqual([
     'このプロジェクト（2026-12-20 更新）',
     '決まりを横に出す道具を作る。',
@@ -513,6 +516,8 @@ test('what needs a look comes first, with the uncommitted work, how much was han
     `・STATUS.md の更新が ${daysSince('2026-12-01', w.clock.now()) ?? ''} 日前（2026-12-01）`,
     'このプロジェクト（2026-12-01 更新）',
   ])
+  // The stale date shows in yellow on the project's own line too.
+  expect((await ui.find({ type: 'Text', text: /^このプロジェクト/ }))?.props.color).toBe('yellow')
   expect(texts).toContain('未コミット: 3 ファイル・push していないコミット 2 件')
   expect(texts).toContain('編集: メイン 2・サブエージェント 1')
   // The global rules stay open as an earlier session left them; the project's show their headings only.
