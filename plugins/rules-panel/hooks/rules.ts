@@ -137,10 +137,46 @@ export function importsOf(markdown: string): string[] {
   return textLines(markdown).flatMap(line => (line !== undefined && IMPORT.test(line) ? [line.trim().slice(1)] : []))
 }
 
-/** The first sentence of a rule, cut to `max` characters. */
+/** A full-width aside longer than this is an explanation, not part of the item's name. */
+const ASIDE_MAX = 12
+
+/**
+ * The item without its explanations: full-width （…） asides longer than a short label go,
+ * so 「通知は届かない（届くようにするため…）」 reads 「通知は届かない」. Short ones such as
+ * （v1.0） and the （途中） mark stay. An unclosed （ is left as it is.
+ */
+export function withoutAsides(text: string): string {
+  let out = ''
+  let i = 0
+  while (i < text.length) {
+    if (text[i] !== '（') {
+      out += text[i]
+      i++
+      continue
+    }
+    let depth = 0
+    let j = i
+    for (; j < text.length; j++) {
+      if (text[j] === '（') depth++
+      else if (text[j] === '）' && --depth === 0) break
+    }
+    if (j >= text.length) {
+      out += text.slice(i)
+      break
+    }
+    const group = text.slice(i, j + 1)
+    if (group.length - 2 <= ASIDE_MAX) out += group
+    i = j + 1
+  }
+
+  return out
+}
+
+/** The first sentence of a rule or item, its long asides left out, cut to `max` characters. */
 export function gist(text: string, max = 80): string {
-  const end = /[。．！？]|[.!?](?=\s|$)/.exec(text)
-  const first = end ? text.slice(0, end.index + 1) : text
+  const bare = withoutAsides(text)
+  const end = /[。．！？]|[.!?](?=\s|$)/.exec(bare)
+  const first = end ? bare.slice(0, end.index + 1) : bare
 
   return first.length > max ? `${first.slice(0, max - 1)}…` : first
 }
