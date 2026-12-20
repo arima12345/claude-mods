@@ -1,4 +1,4 @@
-import type { Live, RuleDoc, RuleItem, RuleSection, SubAgent } from '../types'
+import type { Live, RuleDoc, RuleItem, RuleSection, Status, SubAgent } from '../types'
 
 /** Markdown marks taken out of a rule, so the pane reads as plain text. */
 export function clean(text: string): string {
@@ -335,4 +335,24 @@ export function clockTime(ms: number): string {
   const pad = (n: number) => String(n).padStart(2, '0')
 
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+const STATUS_LINE = /^(概要|仕様|更新)\s*[:：]\s*(.*)$/
+
+/** A STATUS.md as the pane shows it: its 概要 and 更新 lines apart, the 仕様 line left out, its headed sections as rules are read. */
+export function parseStatus(markdown: string): Pick<Status, 'summary' | 'updated' | 'sections'> {
+  const out: Pick<Status, 'summary' | 'updated' | 'sections'> = { sections: [] }
+  for (const section of parseRules(markdown)) {
+    const items = section.items.filter(item => {
+      const m = item.depth === 0 ? STATUS_LINE.exec(item.text) : null
+      if (!m) return true
+      if (m[1] === '概要') out.summary = m[2]
+      if (m[1] === '更新') out.updated = m[2]
+
+      return false
+    })
+    if (items.length > 0) out.sections.push({ ...section, items })
+  }
+
+  return out
 }

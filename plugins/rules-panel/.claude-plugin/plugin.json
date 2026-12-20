@@ -1,7 +1,7 @@
 {
   "name": "rules-panel",
-  "version": "0.1.0",
-  "description": "今の決まり（Claude Code が読み込んだ CLAUDE.md・AGENTS.md などの要点）と、このセッションの Claude の動き（モデル・effort・権限モード・ブランチ・コミット・サブエージェント）を横のパネルに出す",
+  "version": "0.2.0",
+  "description": "プロジェクトの概要と進み具合（STATUS.md）、今の決まり（Claude Code が読み込んだ CLAUDE.md・AGENTS.md などの要点）と、このセッションの Claude の動き（モデル・effort・権限モード・ブランチ・コミット・サブエージェント）を横のパネルに出す",
   "author": { "name": "arima12345" },
   "types": "./types/index.d.ts"
 }

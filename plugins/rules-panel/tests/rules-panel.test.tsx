@@ -12,6 +12,7 @@ import {
   modeLabel,
   modelLabel,
   parseRules,
+  parseStatus,
   resolveImport,
   tallyAgents,
 } from '../hooks/rules'
@@ -64,7 +65,7 @@ function fileAt(path: string): string | undefined {
 /** The world beneath the plugin: a session in CWD on a side branch, its rules on disk. */
 function world(on: On) {
   const clock = mock.clock(on, { now: Date.UTC(2026, 11, 20, 1, 0) })
-  const w = { clock, model: 'claude-opus-5-5', mtimes: new Map<string, number>() }
+  const w = { clock, model: 'claude-opus-5-5', mtimes: new Map<string, number>(), status: undefined as string | undefined }
   on('command.register', () => ({ value: { command: 'rules' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -82,7 +83,7 @@ function world(on: On) {
     remote: null,
   }))
   on('fs.read', (_, e) => {
-    const text = fileAt(e.path)
+    const text = /[\\/]STATUS\.md$/.test(e.path) ? w.status : fileAt(e.path)
     if (text === undefined) throw new Error(`ENOENT: ${e.path}`)
 
     return { value: text }
@@ -360,6 +361,81 @@ test('rules taken in partway follow the rest, with when and why, each checked ag
     `${clockTime(t0)} に Claude が読み込んだ内容`,
   ])
   await ui.unmount()
+})
+
+const STATUS = [
+  '# デモ',
+  '- 概要: 決まりを横に出す道具を作る。ほかの説明もある。',
+  '- 仕様: README',
+  '- 更新: 2026-12-20',
+  '',
+  '## できていること',
+  '- パネルが開く。',
+  '- テストが通る。',
+  '',
+  '## 残っていること',
+  '- 見た目を確かめる。くわしく。',
+  '',
+  '## 決まっていないこと',
+  '- 名前をどうするか。',
+].join('\n')
+
+test('the project STATUS.md shows on top: what it is, what is left, what is done by count', async ($, on) => {
+  const w = world(on)
+  w.status = STATUS
+  on('tool.call', async () => ({ result: { ok: true }, text: 'ok' }) as never)
+  expect(parseStatus('- 概要: a。\n- 更新: 2026-01-02\n\n## 残っていること\n- b。\n')).toEqual({
+    summary: 'a。',
+    updated: '2026-01-02',
+    sections: [{ heading: '残っていること', items: [{ text: 'b。', depth: 0 }] }],
+  })
+  await $.session.start(START)
+  await w.clock.settle()
+
+  const project = async () => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    await ui.unmount()
+
+    return texts.slice(0, texts.indexOf('今の動き（このセッション）'))
+  }
+  expect(await project()).toEqual([
+    'このプロジェクト（2026-12-20 更新）',
+    '決まりを横に出す道具を作る。',
+    'できていること 2件（「全文」で全部）',
+    '■ 残っていること',
+    '　・見た目を確かめる。',
+    '■ 決まっていないこと',
+    '　・名前をどうするか。',
+  ])
+
+  // 「全文」 opens what is done, and every line in full.
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'full' })
+  await ui.unmount()
+  expect(await project()).toEqual([
+    'このプロジェクト（2026-12-20 更新）',
+    '決まりを横に出す道具を作る。ほかの説明もある。',
+    '■ できていること',
+    '　・パネルが開く。',
+    '　・テストが通る。',
+    '■ 残っていること',
+    '　・見た目を確かめる。くわしく。',
+    '■ 決まっていないこと',
+    '　・名前をどうするか。',
+  ])
+
+  // Claude rewrites STATUS.md: the pane reads it again.
+  w.status = STATUS.replace('2026-12-20', '2026-12-21')
+  await $.tool.call({ tool: 'Edit', file_path: 'C:\\work\\demo\\STATUS.md' } as never)
+  await w.clock.settle()
+  expect((await project())[0]).toBe('このプロジェクト（2026-12-21 更新）')
+
+  // A project with no STATUS.md says so.
+  w.status = undefined
+  await $.turn.start({ text: '続けて', turnId: 't1' })
+  await w.clock.settle()
+  expect(await project()).toEqual(['このプロジェクト', 'STATUS.md がない'])
 })
 
 test('subagents and commits are counted, and start over with the conversation', async ($, on) => {

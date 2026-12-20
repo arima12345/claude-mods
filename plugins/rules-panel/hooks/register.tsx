@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, InstructionFile, Register } from 'claude-code'
 
-import type { Live, RuleDoc, Rules, SubAgent } from '../types'
+import type { Live, RuleDoc, RuleSection, Rules, Status, SubAgent } from '../types'
 import {
   baseName,
   branchLine,
@@ -17,6 +17,7 @@ import {
   modeLabel,
   modelLabel,
   parseRules,
+  parseStatus,
   resolveImport,
   tallyAgents,
 } from './rules'
@@ -26,6 +27,8 @@ const TITLE = '決まりと動き'
 const RECENT_AGENTS = 3
 const KEPT_AGENTS = 50
 const MOVED = '作業フォルダを移ったとき'
+const DONE = 'できていること'
+const STATUS_FILE = /(^|[\\/])STATUS\.md$/i
 
 const NO_RULES: Rules = { docs: [], loadedAt: 0, source: 'none' }
 
@@ -35,6 +38,9 @@ const live = atom({ plugin: 'rules-panel', key: 'live' } as const, { commits: 0 
 const agents = atom({ plugin: 'rules-panel', key: 'agents' } as const, [] as SubAgent[], { shape: 'agents-1' })
 const totals = atom({ plugin: 'rules-panel', key: 'totals' } as const, {} as Record<string, number>, {
   shape: 'totals-1',
+})
+const status = atom({ plugin: 'rules-panel', key: 'status' } as const, { state: 'none', sections: [] } as Status, {
+  shape: 'status-1',
 })
 const isFull = atom({ plugin: 'rules-panel', key: 'isFull' } as const, false, { shape: 'full-1' })
 
@@ -166,7 +172,8 @@ async function markChanged($: EngineInterface): Promise<void> {
   })
 }
 
-async function refreshBranch($: EngineInterface): Promise<void> {
+/** The branch, and the STATUS.md at the root of the copy the session works in (a worktree's own), else in its folder. */
+async function refreshRepo($: EngineInterface): Promise<void> {
   const copy = await $.vcs.detect({ path: '.' }).catch(() => null)
   await update($, live, l => ({
     ...l,
@@ -174,6 +181,13 @@ async function refreshBranch($: EngineInterface): Promise<void> {
     defaultBranch: copy ? copy.defaultBranch : null,
     repoName: copy ? baseName(copy.mainRoot ?? copy.root) : undefined,
   }))
+  const root = copy ? copy.root : await $.session.cwd().catch(() => undefined)
+  if (!root) return
+  const path = joinPath(root, 'STATUS.md')
+  const text = await $.fs.read(path).catch(() => undefined)
+  const next: Status =
+    text === undefined ? { state: 'missing', path, sections: [] } : { state: 'found', path, ...parseStatus(text) }
+  await update($, status, () => next)
 }
 
 type Meta = { model?: string | undefined; effort?: string | undefined; permissionMode?: string | undefined }
@@ -204,7 +218,7 @@ async function refresh($: EngineInterface): Promise<void> {
   const seen = await read($, rules).catch(() => NO_RULES)
   await Promise.all([
     (seen.source === 'context' ? markChanged($) : loadFromFiles($)).catch(() => {}),
-    refreshBranch($).catch(() => {}),
+    refreshRepo($).catch(() => {}),
     $.session
       .model()
       .then(model => noteMeta($, { model }))
@@ -321,12 +335,19 @@ export const register: Register = on => {
     const ran = await next(e)
     try {
       const tool: string = e.tool
-      const command = (e as { command?: unknown }).command
-      if ((tool === 'Bash' || tool === 'PowerShell') && typeof command === 'string' && /\bgit\b/.test(command)) {
+      const input = e as { command?: unknown; file_path?: unknown; notebook_path?: unknown }
+      const command = tool === 'Bash' || tool === 'PowerShell' ? input.command : undefined
+      const file = input.file_path ?? input.notebook_path
+      const isGit = typeof command === 'string' && /\bgit\b/.test(command)
+      if (isGit) {
         const made = ran.deny || ran.isError ? 0 : commitCount(command)
         if (made > 0) await update($, live, l => ({ ...l, commits: l.commits + made }))
-        // A checkout shows in the branch line soon after: the result does not wait for git.
-        void refreshBranch($).catch(() => {})
+      }
+      const touchesStatus =
+        (typeof file === 'string' && STATUS_FILE.test(file)) || (typeof command === 'string' && /STATUS\.md/i.test(command))
+      if (isGit || touchesStatus) {
+        // A checkout or an edit of STATUS.md shows soon after: the result does not wait for git or the disk.
+        void refreshRepo($).catch(() => {})
       }
     } catch {
       // Watching only: the call's result goes back as it came.
@@ -352,7 +373,8 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
-    const [r, l, subs, counts, full] = await Promise.all([
+    const [st, r, l, subs, counts, full] = await Promise.all([
+      read($, status),
       read($, rules),
       read($, live),
       read($, agents),
@@ -368,9 +390,35 @@ export const register: Register = on => {
         : tally.map(t => `${t.type} ${t.count}${t.running > 0 ? `（実行中 ${t.running}）` : ''}`).join('・')
     const empty = r.source === 'none' ? 'まだ読み込んでいない' : '決まりのファイルが見つからない'
     const source = r.source === 'context' ? ' Claude が読み込んだ内容' : 'ファイルから読んだ内容'
+    const shown = (section: RuleSection) => (
+      <Box flexDirection="column">
+        {section.heading !== '' ? <Text bold>■ {section.heading}</Text> : null}
+        {section.items.map(item => (
+          <Text>
+            {'　'.repeat(item.depth + 1)}・{full ? item.text : gist(item.text)}
+          </Text>
+        ))}
+      </Box>
+    )
 
     return (
       <Box flexDirection="column" gap="sm">
+        {st.state === 'none' ? null : (
+          <Box flexDirection="column">
+            <Text bold>このプロジェクト{st.updated ? `（${st.updated} 更新）` : ''}</Text>
+            {st.state === 'missing' ? <Text dimColor>STATUS.md がない</Text> : null}
+            {st.summary ? <Text>{full ? st.summary : gist(st.summary)}</Text> : null}
+            {st.sections.map(section =>
+              section.heading === DONE && !full ? (
+                <Text>
+                  {DONE} {section.items.length}件（「全文」で全部）
+                </Text>
+              ) : (
+                shown(section)
+              ),
+            )}
+          </Box>
+        )}
         <Box flexDirection="column">
           <Text bold>今の動き（このセッション）</Text>
           <Text>
@@ -409,16 +457,7 @@ export const register: Register = on => {
                 </Text>
               ) : null}
               {doc.isChanged ? <Text color="yellow">読み込んだあとに変更あり（/compact か新しい会話で反映）</Text> : null}
-              {doc.sections.map(section => (
-                <Box flexDirection="column">
-                  {section.heading !== '' ? <Text bold>■ {section.heading}</Text> : null}
-                  {section.items.map(item => (
-                    <Text>
-                      {'　'.repeat(item.depth + 1)}・{full ? item.text : gist(item.text)}
-                    </Text>
-                  ))}
-                </Box>
-              ))}
+              {doc.sections.map(shown)}
             </Box>
           ))}
           {r.loadedAt > 0 ? (
