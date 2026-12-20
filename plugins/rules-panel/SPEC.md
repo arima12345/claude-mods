@@ -1,12 +1,24 @@
-# rules-panel 仕様書：今の決まりと Claude の動きをパネルに出す
+# rules-panel 仕様書：プロジェクトの概要、今の決まり、Claude の動きをパネルに出す
 
 ## 目的
 
 Claude Code の決まり（CLAUDE.md・AGENTS.md など）は会話の始めに読み込まれるが、画面には出ない。Claude がどのモデル・effort・権限モードで動き、サブエージェントをどれだけ使い、どのブランチにいるかも、会話をさかのぼらないと分からない。そのため、決まりを書き換えたあと、Claude の動きが変わったか（たとえばサブエージェントを使うようになったか）をその場で確かめる手段がなかった。
 
-この mod は、両方をチャットの横のパネルに出す。読むだけで、何も変えない。
+プロジェクトで何を作っていて、何ができ、何が残っているかも、STATUS.md を開かないと分からない。
+
+この mod は、これらをチャットの横のパネルに出す。読むだけで、何も変えない。
 
 ## パネルの中身
+
+上から「このプロジェクト」「今の動き（このセッション）」「今の決まり」の順に出す。
+
+### このプロジェクト
+
+- 読むファイル：`$.vcs.detect({ path: '.' })` の `root`（worktree ならその worktree）の `STATUS.md`。Git の管理外なら `$.session.cwd()` の `STATUS.md`。
+- 読み方：決まりと同じ「読み方」で読み、深さ0の項目のうち `概要:`・`仕様:`・`更新:`（全角のコロンも可）で始まるものを取り出す。`概要` は見出しの下の1行目に、`更新` は見出しの「（YYYY-MM-DD 更新）」に使い、`仕様` は出さない。取り出したあと項目の残らない見出し（`# タイトル` など）は出さない。
+- 出し方：見出しは「このプロジェクト」。見出しごとに「■ 見出し」と項目を、決まりと同じく要点で出す。「できていること」の見出しだけは、「全文」でないとき「できていること N件（「全文」で全部）」の1行にまとめる。「全文」は決まりの欄と同じボタンで切り替える。
+- ファイルがなければ「STATUS.md がない」と出す。まだ読んでいなければ、欄ごと出さない。
+- 読み直すとき：下の「読み直すとき」と、`tool.call` のうち、`file_path`（`notebook_path`）が `STATUS.md` で終わるもの、コマンドに `STATUS.md` か `git` を含む Bash・PowerShell のあと（待たずに後で読む）。
 
 ### 今の動き（このセッション）
 
@@ -14,7 +26,7 @@ Claude Code の決まり（CLAUDE.md・AGENTS.md など）は会話の始めに�
 | --- | --- | --- |
 | モデル・effort | `classic.SessionStart`・`classic.UserPromptSubmit`・`classic.Stop` の入力の `model`・`effort.level`（あるものだけ）。モデルは `$.session.model()` からも | classic フックのたび。`$.session.model()` は読み直しのたび（下の「読み直すとき」） |
 | 権限モード | 同じ classic フックの `permission_mode`。メインが起動した `agent.spawn` の `permissionMode`（`parentAgentId` があるものは使わない） | 始まり・依頼・ターンの終わり・サブエージェントの起動 |
-| ブランチ | `$.vcs.detect({ path: '.' })` の `branch`・`defaultBranch`。前に置くフォルダ名は `mainRoot`（なければ `root`）の最後の名前 | 読み直しのたび、git を含む Bash・PowerShell の実行のあと |
+| ブランチ | `$.vcs.detect({ path: '.' })` の `branch`・`defaultBranch`。前に置くフォルダ名は `mainRoot`（なければ `root`）の最後の名前 | 読み直しのたび、git か `STATUS.md` を含む Bash・PowerShell の実行と `STATUS.md` の編集のあと（STATUS.md と一緒に読む） |
 | コミット | `tool.call` の Bash・PowerShell のうち、拒否もエラーもなかったものに含まれる `git commit` の数。git の前置きのオプション（`-C <dir>`・`-c <値>`・`--git-dir` など）と `git.exe` を認める。`commit-tree` などは数えず、`--dry-run` つきも数えない | 実行のたび |
 | サブエージェント | `agent.spawn` の結果の `agentId`。種類は `subagentType`、fork は `fork`、どちらもなければ `general-purpose`。説明は `description`。実行中かは、そのエージェントの `turn.start`・`turn.complete` で切り替える | 起動、そのエージェントのターンの始まりと終わり |
 
@@ -68,7 +80,7 @@ Claude Code の決まり（CLAUDE.md・AGENTS.md など）は会話の始めに�
 
 ## 状態
 
-- `$.state` に `rules`・`live`・`agents`・`totals`・`isFull` を持つ。shape のタグは `rules-3`・`live-1`・`agents-1`・`totals-1`・`full-1`。フィールドを変えたらタグを変える。
+- `$.state` に `status`・`rules`・`live`・`agents`・`totals`・`isFull` を持つ。shape のタグは `status-1`・`rules-3`・`live-1`・`agents-1`・`totals-1`・`full-1`。フィールドを変えたらタグを変える。
 - セッションをまたいでは覚えない（`$.store` は使わない）。
 
 ## 守ること
@@ -99,3 +111,4 @@ Claude Code の決まり（CLAUDE.md・AGENTS.md など）は会話の始めに�
 - Claude Code が読み込んだ中身を出し、読み込んだあとの変更を知らせること。`classic.Stop` のモデル・effort・権限モードが出ること
 - 途中で読み込まれたもの：サブフォルダの CLAUDE.md と作業フォルダの移動の分を後ろに足し、サブエージェントの分と重複を足さないこと。変更は、それぞれを読み込んだ時刻と比べること
 - サブエージェントとコミットの数え方と、`/clear` で数え直すこと
+- STATUS.md：概要・更新・見出しごとの項目が上に出て、「できていること」は件数になること。「全文」で全部出ること。Claude が書き換えたら読み直すこと。ないときは「STATUS.md がない」と出ること

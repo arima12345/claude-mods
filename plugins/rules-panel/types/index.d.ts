@@ -27,6 +27,19 @@ export type RuleDoc = {
  */
 export type Rules = { docs: RuleDoc[]; loadedAt: number; source: 'context' | 'files' | 'none' }
 
+/**
+ * The project's STATUS.md at the repository's root: `none` not read yet,
+ * `missing` not there, `found` read. Its 概要 and 更新 lines come apart from
+ * its headed sections; the 仕様 line is left out.
+ */
+export type Status = {
+  state: 'none' | 'missing' | 'found'
+  path?: string
+  summary?: string
+  updated?: string
+  sections: RuleSection[]
+}
+
 /** What this session is doing now. */
 export type Live = {
   model?: string
@@ -47,6 +60,7 @@ declare module 'claude-code' {
   interface PluginState {
     'rules-panel': {
       rules: Shaped<Rules>
+      status: Shaped<Status>
       live: Shaped<Live>
       /** The latest subagents, newest last. */
       agents: Shaped<SubAgent[]>
