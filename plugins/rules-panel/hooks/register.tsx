@@ -1,13 +1,15 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, InstructionFile, Register } from 'claude-code'
 
-import type { Live, RuleDoc, RuleSection, Rules, Status, SubAgent } from '../types'
+import type { Edits, Live, RuleDoc, RuleItem, RuleSection, Rules, Status, SubAgent } from '../types'
 import {
   baseName,
   branchLine,
+  changesLine,
   clockTime,
   commitCount,
   configDirOf,
+  daysSince,
   dirOf,
   displayPath,
   docsFromLoaded,
@@ -29,12 +31,15 @@ const KEPT_AGENTS = 50
 const MOVED = '作業フォルダを移ったとき'
 const DONE = 'できていること'
 const STATUS_FILE = /(^|[\\/])STATUS\.md$/i
+const STALE_DAYS = 7
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+const NO_EDITS: Edits = { main: 0, sub: 0 }
 
 const NO_RULES: Rules = { docs: [], loadedAt: 0, source: 'none' }
 
 // Change a tag when that value's fields change: it declines what an earlier version stored.
 const rules = atom({ plugin: 'rules-panel', key: 'rules' } as const, NO_RULES, { shape: 'rules-3' })
-const live = atom({ plugin: 'rules-panel', key: 'live' } as const, { commits: 0 } as Live, { shape: 'live-1' })
+const live = atom({ plugin: 'rules-panel', key: 'live' } as const, { commits: 0 } as Live, { shape: 'live-2' })
 const agents = atom({ plugin: 'rules-panel', key: 'agents' } as const, [] as SubAgent[], { shape: 'agents-1' })
 const totals = atom({ plugin: 'rules-panel', key: 'totals' } as const, {} as Record<string, number>, {
   shape: 'totals-1',
@@ -42,6 +47,8 @@ const totals = atom({ plugin: 'rules-panel', key: 'totals' } as const, {} as Rec
 const status = atom({ plugin: 'rules-panel', key: 'status' } as const, { state: 'none', sections: [] } as Status, {
   shape: 'status-1',
 })
+const edits = atom({ plugin: 'rules-panel', key: 'edits' } as const, NO_EDITS, { shape: 'edits-1' })
+const open = atom({ plugin: 'rules-panel', key: 'open' } as const, {} as Record<string, boolean>, { shape: 'open-1' })
 const isFull = atom({ plugin: 'rules-panel', key: 'isFull' } as const, false, { shape: 'full-1' })
 
 type Places = { cwd?: string; configDir?: string; home?: string }
@@ -181,6 +188,11 @@ async function refreshRepo($: EngineInterface): Promise<void> {
     defaultBranch: copy ? copy.defaultBranch : null,
     repoName: copy ? baseName(copy.mainRoot ?? copy.root) : undefined,
   }))
+  if (copy) {
+    const held = await $.vcs.status({ path: copy.root, vcs: copy.vcs }).catch(() => undefined)
+    const known = held && held.unknown === undefined ? held : undefined
+    await update($, live, l => ({ ...l, changes: known?.changes.length, unpublished: known?.unpublished }))
+  }
   const root = copy ? copy.root : await $.session.cwd().catch(() => undefined)
   if (!root) return
   const path = joinPath(root, 'STATUS.md')
@@ -213,6 +225,20 @@ function metaOf(e: { agent_id?: string; model?: string; effort?: { level: string
   return e.agent_id ? {} : { model: e.model, effort: e.effort?.level, permissionMode: e.permission_mode }
 }
 
+/** Which sections were left open, as an earlier session kept them. */
+async function loadOpen($: EngineInterface): Promise<void> {
+  const saved: unknown = await $.store.get('open')
+  if (!saved || typeof saved !== 'object') return
+  const kept = Object.fromEntries(Object.entries(saved).filter(([, v]) => typeof v === 'boolean')) as Record<string, boolean>
+  await update($, open, o => ({ ...kept, ...o }))
+}
+
+/** Opens or closes a section, and keeps the choice for later sessions. */
+async function toggleOpen($: EngineInterface, key: string, isOpenAtFirst: boolean): Promise<void> {
+  await update($, open, o => ({ ...o, [key]: !(o[key] ?? isOpenAtFirst) }))
+  await $.store.set('open', await read($, open)).catch(() => {})
+}
+
 /** Reads afresh what the pane shows: the rules (or whether their files changed), the branch, the model. */
 async function refresh($: EngineInterface): Promise<void> {
   const seen = await read($, rules).catch(() => NO_RULES)
@@ -235,6 +261,7 @@ export const register: Register = on => {
     }
     // The pane fills in as the reads come back: the session does not wait for git or the files.
     void refresh($).catch(() => {})
+    void loadOpen($).catch(() => {})
     void $.ui.open({ id: PANE, title: TITLE }).catch(() => {})
 
     return next(e)
@@ -288,6 +315,9 @@ export const register: Register = on => {
     if (e.agentId) {
       const id = e.agentId
       await update($, agents, list => list.map(a => (a.id === id ? { ...a, isRunning: false } : a))).catch(() => {})
+    } else {
+      // The turn's edits show in the uncommitted count: read after the turn, not waited for.
+      void refreshRepo($).catch(() => {})
     }
 
     return next(e)
@@ -306,6 +336,16 @@ export const register: Register = on => {
   })
   on('classic.Stop', async ($, e, next) => {
     await noteMeta($, metaOf(e)).catch(() => {})
+
+    return next(e)
+  })
+
+  // Each successful edit, by the main session or a subagent (`agent_id`): how much was handed over.
+  on('classic.PostToolUse', async ($, e, next) => {
+    if (EDIT_TOOLS.has(e.tool_name)) {
+      const isSub = Boolean(e.agent_id)
+      await update($, edits, c => (isSub ? { ...c, sub: c.sub + 1 } : { ...c, main: c.main + 1 })).catch(() => {})
+    }
 
     return next(e)
   })
@@ -363,6 +403,7 @@ export const register: Register = on => {
         update($, live, l => ({ ...l, commits: 0 })),
         update($, agents, () => []),
         update($, totals, () => ({})),
+        update($, edits, () => NO_EDITS),
         update($, rules, () => NO_RULES),
       ]).catch(() => {})
       void refresh($).catch(() => {})
@@ -373,13 +414,16 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
-    const [st, r, l, subs, counts, full] = await Promise.all([
+    const [st, r, l, subs, counts, full, done, opened, now] = await Promise.all([
       read($, status),
       read($, rules),
       read($, live),
       read($, agents),
       read($, totals),
       read($, isFull),
+      read($, edits),
+      read($, open),
+      $.clock.now(),
     ])
     const tally = tallyAgents(subs, counts)
     const branch = branchLine(l)
@@ -390,33 +434,79 @@ export const register: Register = on => {
         : tally.map(t => `${t.type} ${t.count}${t.running > 0 ? `（実行中 ${t.running}）` : ''}`).join('・')
     const empty = r.source === 'none' ? 'まだ読み込んでいない' : '決まりのファイルが見つからない'
     const source = r.source === 'context' ? ' Claude が読み込んだ内容' : 'ファイルから読んだ内容'
+    const line = (item: RuleItem) => (
+      <Text>
+        {'　'.repeat(item.depth + 1)}・{full ? item.text : gist(item.text)}
+      </Text>
+    )
     const shown = (section: RuleSection) => (
       <Box flexDirection="column">
         {section.heading !== '' ? <Text bold>■ {section.heading}</Text> : null}
-        {section.items.map(item => (
-          <Text>
-            {'　'.repeat(item.depth + 1)}・{full ? item.text : gist(item.text)}
-          </Text>
-        ))}
+        {section.items.map(line)}
       </Box>
     )
+    const opener = (key: string, isOpenAtFirst: boolean) => {
+      const isOpen = opened[key] ?? isOpenAtFirst
+
+      return {
+        isOpen,
+        button: (
+          <Button
+            key={`open:${key}`}
+            label={isOpen ? '閉じる' : '開く'}
+            onPress={() => toggleOpen($, key, isOpenAtFirst)}
+          />
+        ),
+      }
+    }
+    const outline = (sections: readonly RuleSection[]) =>
+      sections.length === 0
+        ? '項目なし'
+        : sections.map(section => `${section.heading || '見出しなし'} ${section.items.length}`).join('・')
+
+    const alerts: string[] = []
+    const changedDocs = r.docs.filter(doc => doc.isChanged).length
+    if (changedDocs > 0) alerts.push(`決まりのファイルが読み込んだあとに変わった（${changedDocs} 件）。/compact か新しい会話で反映`)
+    if (branch.isWarn) alerts.push(`既定でないブランチ（${l.branch ?? ''}）で作業している`)
+    const age = st.state === 'found' ? daysSince(st.updated, now) : undefined
+    if (age !== undefined && age > STALE_DAYS) alerts.push(`STATUS.md の更新が ${age} 日前（${st.updated ?? ''}）`)
+    if (st.state === 'missing' && l.repoName !== undefined) alerts.push('STATUS.md がない')
+    const uncommitted = changesLine(l)
+    const edited = done.main + done.sub === 0 ? 'まだない' : `メイン ${done.main}・サブエージェント ${done.sub}`
 
     return (
       <Box flexDirection="column" gap="sm">
+        {alerts.length > 0 ? (
+          <Box flexDirection="column">
+            <Text bold color="yellow">
+              気になる点
+            </Text>
+            {alerts.map(alert => (
+              <Text color="yellow">・{alert}</Text>
+            ))}
+          </Box>
+        ) : null}
         {st.state === 'none' ? null : (
           <Box flexDirection="column">
             <Text bold>このプロジェクト{st.updated ? `（${st.updated} 更新）` : ''}</Text>
             {st.state === 'missing' ? <Text dimColor>STATUS.md がない</Text> : null}
             {st.summary ? <Text>{full ? st.summary : gist(st.summary)}</Text> : null}
-            {st.sections.map(section =>
-              section.heading === DONE && !full ? (
-                <Text>
-                  {DONE} {section.items.length}件（「全文」で全部）
-                </Text>
-              ) : (
-                shown(section)
-              ),
-            )}
+            {st.sections.map(section => {
+              const fold = opener(`status:${section.heading}`, section.heading !== DONE)
+
+              return (
+                <Box flexDirection="column">
+                  <Box gap="sm">
+                    <Text bold>
+                      ■ {section.heading || '見出しなし'}
+                      {fold.isOpen ? '' : ` ${section.items.length}件`}
+                    </Text>
+                    {fold.button}
+                  </Box>
+                  {fold.isOpen ? section.items.map(line) : null}
+                </Box>
+              )
+            })}
           </Box>
         )}
         <Box flexDirection="column">
@@ -428,6 +518,8 @@ export const register: Register = on => {
           {l.permissionMode ? <Text>権限モード: {modeLabel(l.permissionMode)}</Text> : null}
           <Text color={branch.isWarn ? 'yellow' : undefined}>ブランチ: {branch.text}</Text>
           <Text>コミット: {l.commits} 件</Text>
+          {uncommitted ? <Text>{uncommitted}</Text> : null}
+          <Text dimColor={done.main + done.sub === 0}>編集: {edited}</Text>
           <Text dimColor={tally.length === 0}>サブエージェント: {used}</Text>
           {recent.map(a => (
             <Text dimColor={!a.isRunning}>
@@ -444,11 +536,17 @@ export const register: Register = on => {
             <Button key="reload" label="更新" onPress={() => refresh($)} />
           </Box>
           {r.docs.length === 0 ? <Text dimColor>{empty}</Text> : null}
-          {r.docs.map(doc => (
+          {r.docs.map(doc => {
+            const fold = opener(`doc:${doc.path}`, false)
+
+            return (
             <Box flexDirection="column">
-              <Text bold color="green">
-                {doc.label}
-              </Text>
+              <Box gap="sm">
+                <Text bold color="green">
+                  {doc.label}
+                </Text>
+                {fold.button}
+              </Box>
               <Text dimColor>{doc.path}</Text>
               {doc.addedBy !== undefined ? (
                 <Text dimColor>
@@ -457,9 +555,10 @@ export const register: Register = on => {
                 </Text>
               ) : null}
               {doc.isChanged ? <Text color="yellow">読み込んだあとに変更あり（/compact か新しい会話で反映）</Text> : null}
-              {doc.sections.map(shown)}
+              {fold.isOpen ? doc.sections.map(shown) : <Text dimColor>{outline(doc.sections)}</Text>}
             </Box>
-          ))}
+            )
+          })}
           {r.loadedAt > 0 ? (
             <Text dimColor>
               {clockTime(r.loadedAt)} に{source}

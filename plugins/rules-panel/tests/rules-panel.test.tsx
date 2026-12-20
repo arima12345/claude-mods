@@ -5,6 +5,7 @@ import {
   clockTime,
   commitCount,
   configDirOf,
+  daysSince,
   displayPath,
   docsFromLoaded,
   gist,
@@ -63,9 +64,17 @@ function fileAt(path: string): string | undefined {
 }
 
 /** The world beneath the plugin: a session in CWD on a side branch, its rules on disk. */
-function world(on: On) {
+function world(on: On, stored?: Readonly<Record<string, unknown>>) {
   const clock = mock.clock(on, { now: Date.UTC(2026, 11, 20, 1, 0) })
-  const w = { clock, model: 'claude-opus-5-5', mtimes: new Map<string, number>(), status: undefined as string | undefined }
+  const w = {
+    clock,
+    model: 'claude-opus-5-5',
+    mtimes: new Map<string, number>(),
+    status: undefined as string | undefined,
+    changes: 0,
+    unpublished: 0,
+  }
+  mock.store(on, stored)
   on('command.register', () => ({ value: { command: 'rules' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -95,12 +104,33 @@ function world(on: On) {
   on('classic.UserPromptSubmit', () => ({}))
   on('classic.Stop', () => ({}))
   on('classic.InstructionsLoaded', () => ({}))
+  on('classic.PostToolUse', () => ({}))
+  on(
+    'vcs.status',
+    () =>
+      ({
+        changes: Array.from({ length: w.changes }, (_, i) => ({ path: `f${i}`, state: 'modified' })),
+        unpublished: w.unpublished,
+      }) as never,
+  )
   on('prompt.context', (_, e) => ({ blocks: e.blocks }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }) as never)
   on('turn.complete', () => ({ text: '' }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }) as never)
 
   return w
+}
+
+type Drawing = {
+  findAll: (query: { type: string }) => Promise<{ key: string | undefined; props: Record<string, unknown> }[]>
+  press: (target: { key: string }) => Promise<unknown>
+}
+
+/** Opens every folded section and rules file. */
+async function openAll(ui: Drawing): Promise<void> {
+  for (const button of await ui.findAll({ type: 'Button' })) {
+    if (button.props.label === '開く' && button.key) await ui.press({ key: button.key })
+  }
 }
 
 const START = { cwd: CWD, surface: 'desktop', isInteractive: true } as const
@@ -183,6 +213,8 @@ test('the small helpers', async () => {
   expect(commitCount('git commit-tree HEAD^{tree}')).toBe(0)
   expect(configDirOf(TRANSCRIPT)).toBe(CONFIG)
   expect(configDirOf('')).toBe(undefined)
+  expect(daysSince('2026-12-13', new Date(2026, 11, 20, 23, 0).getTime())).toBe(7)
+  expect(daysSince('なし', 0)).toBe(undefined)
   expect(resolveImport('CLAUDE.md', 'AGENTS.md', undefined)).toBe('AGENTS.md')
   expect(resolveImport('C:\\a\\CLAUDE.md', 'AGENTS.md', undefined)).toBe('C:\\a\\AGENTS.md')
   expect(displayPath(`${CWD}\\CLAUDE.md`, CWD, HOME)).toBe('CLAUDE.md')
@@ -233,6 +265,7 @@ test('before Claude Code loads the rules, the pane reads them from disk, on ever
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
+    await openAll(ui)
 
     expect((await ui.find({ type: 'Text', text: /^モデル/ }))?.text).toBe('モデル: Opus 5.5')
     expect((await ui.find({ type: 'Text', text: /^権限モード/ }))?.text).toBe('権限モード: 自動で判定（auto）')
@@ -282,6 +315,7 @@ test('once Claude Code loads the rules, the pane shows what it loaded and says w
   await w.clock.settle()
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await openAll(ui)
   expect((await ui.find({ type: 'Text', text: /^モデル/ }))?.text).toBe('モデル: Sonnet 5.5・effort high')
   expect((await ui.find({ type: 'Text', text: /^権限モード/ }))?.text).toBe('権限モード: 計画モード（plan）')
   expect((await ui.find({ type: 'Text', text: /→/ }))?.text).toBe('CLAUDE.md → AGENTS.md')
@@ -337,6 +371,7 @@ test('rules taken in partway follow the rest, with when and why, each checked ag
   await w.clock.settle()
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await openAll(ui)
   const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
   const changed = '読み込んだあとに変更あり（/compact か新しい会話で反映）'
   expect(texts.slice(texts.indexOf('今の決まり'))).toEqual([
@@ -397,20 +432,24 @@ test('the project STATUS.md shows on top: what it is, what is left, what is done
     const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
     await ui.unmount()
 
-    return texts.slice(0, texts.indexOf('今の動き（このセッション）'))
+    return texts.slice(
+      texts.findIndex(text => text.startsWith('このプロジェクト')),
+      texts.indexOf('今の動き（このセッション）'),
+    )
   }
   expect(await project()).toEqual([
     'このプロジェクト（2026-12-20 更新）',
     '決まりを横に出す道具を作る。',
-    'できていること 2件（「全文」で全部）',
+    '■ できていること 2件',
     '■ 残っていること',
     '　・見た目を確かめる。',
     '■ 決まっていないこと',
     '　・名前をどうするか。',
   ])
 
-  // 「全文」 opens what is done, and every line in full.
+  // 「開く」 shows what is done; 「全文」 every line in full.
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'open:status:できていること' })
   await ui.press({ key: 'full' })
   await ui.unmount()
   expect(await project()).toEqual([
@@ -436,6 +475,60 @@ test('the project STATUS.md shows on top: what it is, what is left, what is done
   await $.turn.start({ text: '続けて', turnId: 't1' })
   await w.clock.settle()
   expect(await project()).toEqual(['このプロジェクト', 'STATUS.md がない'])
+})
+
+test('what needs a look comes first, with the uncommitted work, how much was handed over, and sections folded as left', async ($, on) => {
+  const w = world(on, { open: { 'doc:~\\.claude\\CLAUDE.md': true } })
+  w.status = STATUS.replace('2026-12-20', '2026-12-01')
+  w.changes = 3
+  w.unpublished = 2
+  await $.session.start(START)
+  await w.clock.settle()
+  await $.prompt.context({
+    blocks: [
+      { name: 'claudeMd', text: '…' },
+      { name: 'currentDate', text: '2026-12-20' },
+    ],
+    instructionFiles: [
+      { path: GLOBAL_PATH, kind: 'user', content: GLOBAL },
+      { path: `${CWD}\\CLAUDE.md`, kind: 'project', content: PROJECT_CLAUDE },
+      { path: `${CWD}\\AGENTS.md`, kind: 'project', content: PROJECT_AGENTS, parent: `${CWD}\\CLAUDE.md` },
+    ],
+  })
+  // The main session edits twice, a subagent once; a read is no edit.
+  await $.classic.PostToolUse({ tool_name: 'Edit', tool_input: {}, tool_response: {} } as never)
+  await $.classic.PostToolUse({ tool_name: 'Write', tool_input: {}, tool_response: {} } as never)
+  await $.classic.PostToolUse({ tool_name: 'Edit', tool_input: {}, tool_response: {}, agent_id: 'a1' } as never)
+  await $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {} } as never)
+  w.mtimes.set(GLOBAL_PATH, w.clock.now() + 1000)
+  await $.turn.start({ text: '続けて', turnId: 't1' })
+  await w.clock.settle()
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+  expect(texts.slice(0, 5)).toEqual([
+    '気になる点',
+    '・決まりのファイルが読み込んだあとに変わった（1 件）。/compact か新しい会話で反映',
+    '・既定でないブランチ（fix/x）で作業している',
+    `・STATUS.md の更新が ${daysSince('2026-12-01', w.clock.now()) ?? ''} 日前（2026-12-01）`,
+    'このプロジェクト（2026-12-01 更新）',
+  ])
+  expect(texts).toContain('未コミット: 3 ファイル・push していないコミット 2 件')
+  expect(texts).toContain('編集: メイン 2・サブエージェント 1')
+  // The global rules stay open as an earlier session left them; the project's show their headings only.
+  expect(texts).toContain('　・テストを通してから終える。')
+  expect(texts).toContain('決まり 1')
+  expect(texts).not.toContain('　・事実は一次情報で確かめる。')
+  await ui.press({ key: 'open:doc:CLAUDE.md → AGENTS.md' })
+  expect((await ui.findAll({ type: 'Text' })).map(t => t.text)).toContain('　・事実は一次情報で確かめる。')
+  await ui.unmount()
+
+  // A new conversation counts its edits afresh.
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } } as never)
+  await w.clock.settle()
+  const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await after.find({ type: 'Text', text: /^編集/ }))?.text).toBe('編集: まだない')
+  await after.unmount()
 })
 
 test('subagents and commits are counted, and start over with the conversation', async ($, on) => {

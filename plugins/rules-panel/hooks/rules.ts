@@ -356,3 +356,23 @@ export function parseStatus(markdown: string): Pick<Status, 'summary' | 'updated
 
   return out
 }
+
+/** Whole days from a `YYYY-MM-DD` date to `now`; undefined when the text holds no such date. */
+export function daysSince(date: string | undefined, now: number): number | undefined {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(date ?? '')
+  if (!m) return undefined
+  const then = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime()
+  const today = new Date(now)
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
+
+  return Math.round((start - then) / 86_400_000)
+}
+
+/** The uncommitted line: what is not committed and what no remote holds. */
+export function changesLine(live: Live): string | undefined {
+  if (live.changes === undefined) return undefined
+  const pushed = live.unpublished ? `・push していないコミット ${live.unpublished} 件` : ''
+  if (live.changes === 0) return live.unpublished ? `未コミット: なし${pushed}` : '未コミット: なし'
+
+  return `未コミット: ${live.changes} ファイル${pushed}`
+}
