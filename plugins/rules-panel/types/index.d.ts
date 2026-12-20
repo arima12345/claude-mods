@@ -50,9 +50,15 @@ export type Live = {
   branch?: string | null
   defaultBranch?: string | null
   repoName?: string
+  /** Files changed and not committed in the copy, and commits no remote holds; undefined when not known. */
+  changes?: number
+  unpublished?: number
   /** `git commit` commands that succeeded in this conversation. */
   commits: number
 }
+
+/** Files the main session and its subagents edited in this conversation, counted by successful edit. */
+export type Edits = { main: number; sub: number }
 
 export type SubAgent = { id: string; type: string; description: string; isRunning: boolean }
 
@@ -67,6 +73,9 @@ declare module 'claude-code' {
       /** Every subagent this conversation started, counted by type. */
       totals: Shaped<Record<string, number>>
       isFull: Shaped<boolean>
+      edits: Shaped<Edits>
+      /** Which sections and rules files are open, by key; kept across sessions in `$.store` as `open`. */
+      open: Shaped<Record<string, boolean>>
     }
   }
 }
