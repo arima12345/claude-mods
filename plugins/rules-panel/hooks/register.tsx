@@ -469,7 +469,8 @@ export const register: Register = on => {
     if (changedDocs > 0) alerts.push(`決まりのファイルが読み込んだあとに変わった（${changedDocs} 件）。/compact か新しい会話で反映`)
     if (branch.isWarn) alerts.push(`既定でないブランチ（${l.branch ?? ''}）で作業している`)
     const age = st.state === 'found' ? daysSince(st.updated, now) : undefined
-    if (age !== undefined && age > STALE_DAYS) alerts.push(`STATUS.md の更新が ${age} 日前（${st.updated ?? ''}）`)
+    const isStale = age !== undefined && age > STALE_DAYS
+    if (isStale) alerts.push(`STATUS.md の更新が ${age} 日前（${st.updated ?? ''}）`)
     if (st.state === 'missing' && l.repoName !== undefined) alerts.push('STATUS.md がない')
     const uncommitted = changesLine(l)
     const edited = done.main + done.sub === 0 ? 'まだない' : `メイン ${done.main}・サブエージェント ${done.sub}`
@@ -488,7 +489,9 @@ export const register: Register = on => {
         ) : null}
         {st.state === 'none' ? null : (
           <Box flexDirection="column">
-            <Text bold>このプロジェクト{st.updated ? `（${st.updated} 更新）` : ''}</Text>
+            <Text bold color={isStale ? 'yellow' : undefined}>
+              このプロジェクト{st.updated ? `（${st.updated} 更新）` : ''}
+            </Text>
             {st.state === 'missing' ? <Text dimColor>STATUS.md がない</Text> : null}
             {st.summary ? <Text>{full ? st.summary : gist(st.summary)}</Text> : null}
             {st.sections.map(section => {
