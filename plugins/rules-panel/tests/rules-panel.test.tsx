@@ -122,8 +122,23 @@ function world(on: On, stored?: Readonly<Record<string, unknown>>) {
 }
 
 type Drawing = {
-  findAll: (query: { type: string }) => Promise<{ key: string | undefined; props: Record<string, unknown> }[]>
+  findAll: (query: { type: string }) => Promise<{ key: string | undefined; text?: string; props: Record<string, unknown> }[]>
   press: (target: { key: string }) => Promise<unknown>
+}
+
+// A bullet draws its mark and its text apart, so a long item wraps under its text.
+// Joined back, each bullet reads as one line.
+async function lines(ui: Drawing): Promise<string[]> {
+  const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '')
+  const joined: string[] = []
+  for (let i = 0; i < texts.length; i++) {
+    const t = texts[i] ?? ''
+    if (/^　*・$/.test(t) && i + 1 < texts.length) {
+      joined.push(t + (texts[i + 1] ?? ''))
+      i++
+    } else joined.push(t)
+  }
+  return joined
 }
 
 /** Opens every folded section and rules file. */
@@ -274,8 +289,8 @@ test('before Claude Code loads the rules, the pane reads them from disk, on ever
     expect((await ui.find({ type: 'Text', text: /^全体の決まり/ }))?.text).toBe('全体の決まり')
     expect((await ui.find({ type: 'Text', text: /CLAUDE\.md$/ }))?.text).toBe('~\\.claude\\CLAUDE.md')
     expect((await ui.find({ type: 'Text', text: /→/ }))?.text).toBe('CLAUDE.md → AGENTS.md')
-    expect((await ui.find({ type: 'Text', text: /テストを通して/ }))?.text).toBe('　・テストを通してから終える。')
-    expect((await ui.find({ type: 'Text', text: /一次情報/ }))?.text).toBe('　・事実は一次情報で確かめる。')
+    expect((await ui.find({ type: 'Text', text: /テストを通して/ }))?.text).toBe('テストを通してから終える。')
+    expect((await ui.find({ type: 'Text', text: /一次情報/ }))?.text).toBe('事実は一次情報で確かめる。')
     expect((await ui.find({ type: 'Text', text: /読んだ内容$/ }))?.text).toMatch(/^\d\d:\d\d にファイルから読んだ内容$/)
     await ui.unmount()
   }
@@ -320,7 +335,7 @@ test('once Claude Code loads the rules, the pane shows what it loaded and says w
   expect((await ui.find({ type: 'Text', text: /^権限モード/ }))?.text).toBe('権限モード: 計画モード（plan）')
   expect((await ui.find({ type: 'Text', text: /→/ }))?.text).toBe('CLAUDE.md → AGENTS.md')
   // What Claude Code loaded, not what the disk says now.
-  expect((await ui.find({ type: 'Text', text: /読み込んだときの決まり/ }))?.text).toBe('　・読み込んだときの決まり。')
+  expect((await ui.find({ type: 'Text', text: /読み込んだときの決まり/ }))?.text).toBe('読み込んだときの決まり。')
   expect(await ui.findAll({ type: 'Text', text: /一次情報/ })).toEqual([])
   expect((await ui.findAll({ type: 'Text', text: /変更あり/ })).length).toBe(1)
   expect((await ui.find({ type: 'Text', text: /読み込んだ内容$/ }))?.text).toMatch(/^\d\d:\d\d に Claude が読み込んだ内容$/)
@@ -372,7 +387,7 @@ test('rules taken in partway follow the rest, with when and why, each checked ag
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await openAll(ui)
-  const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+  const texts = await lines(ui)
   const changed = '読み込んだあとに変更あり（/compact か新しい会話で反映）'
   expect(texts.slice(texts.indexOf('今の決まり'))).toEqual([
     '今の決まり',
@@ -429,7 +444,7 @@ test('the project STATUS.md shows on top: what it is, what is left, what is done
 
   const project = async () => {
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    const texts = await lines(ui)
     await ui.unmount()
 
     return texts.slice(
@@ -508,7 +523,7 @@ test('what needs a look comes first, with the uncommitted work, how much was han
   await w.clock.settle()
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+  const texts = await lines(ui)
   expect(texts.slice(0, 5)).toEqual([
     '気になる点',
     '・決まりのファイルが読み込んだあとに変わった（1 件）。/compact か新しい会話で反映',
@@ -525,7 +540,7 @@ test('what needs a look comes first, with the uncommitted work, how much was han
   expect(texts).toContain('決まり 1')
   expect(texts).not.toContain('　・事実は一次情報で確かめる。')
   await ui.press({ key: 'open:doc:CLAUDE.md → AGENTS.md' })
-  expect((await ui.findAll({ type: 'Text' })).map(t => t.text)).toContain('　・事実は一次情報で確かめる。')
+  expect(await lines(ui)).toContain('　・事実は一次情報で確かめる。')
   await ui.unmount()
 
   // A new conversation counts its edits afresh.
@@ -559,8 +574,8 @@ test('subagents and commits are counted, and start over with the conversation', 
   expect((await ui.find({ type: 'Text', text: /^サブエージェント/ }))?.text).toBe(
     'サブエージェント: worker 2（実行中 2）・Explore 1',
   )
-  expect((await ui.find({ type: 'Text', text: /型を直す/ }))?.text).toBe('　・worker（実行中）: 型を直す')
-  expect((await ui.find({ type: 'Text', text: /探す$/ }))?.text).toBe('　・Explore: 探す')
+  expect((await ui.find({ type: 'Text', text: /型を直す/ }))?.text).toBe('worker（実行中）: 型を直す')
+  expect((await ui.find({ type: 'Text', text: /探す$/ }))?.text).toBe('Explore: 探す')
   expect((await ui.find({ type: 'Text', text: /^権限モード/ }))?.text).toBe('権限モード: 通常（default）')
   expect((await ui.find({ type: 'Text', text: /^コミット/ }))?.text).toBe('コミット: 1 件')
   await ui.unmount()

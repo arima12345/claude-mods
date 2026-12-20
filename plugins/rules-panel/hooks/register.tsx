@@ -434,11 +434,22 @@ export const register: Register = on => {
         : tally.map(t => `${t.type} ${t.count}${t.running > 0 ? `（実行中 ${t.running}）` : ''}`).join('・')
     const empty = r.source === 'none' ? 'まだ読み込んでいない' : '決まりのファイルが見つからない'
     const source = r.source === 'context' ? ' Claude が読み込んだ内容' : 'ファイルから読んだ内容'
-    const line = (item: RuleItem) => (
-      <Text>
-        {'　'.repeat(item.depth + 1)}・{full ? item.text : gist(item.text)}
-      </Text>
+    // The mark sits in its own column, so a long item wraps under its text, not under the mark.
+    const bullet = (depth: number, text: string, color?: 'yellow', isDim?: boolean) => (
+      <Box flexDirection="row">
+        <Box flexShrink={0}>
+          <Text color={color} dimColor={isDim}>
+            {'　'.repeat(depth)}・
+          </Text>
+        </Box>
+        <Box flexGrow={1} flexShrink={1}>
+          <Text color={color} dimColor={isDim}>
+            {text}
+          </Text>
+        </Box>
+      </Box>
     )
+    const line = (item: RuleItem) => bullet(item.depth + 1, full ? item.text : gist(item.text))
     const shown = (section: RuleSection) => (
       <Box flexDirection="column">
         {section.heading !== '' ? <Text bold>■ {section.heading}</Text> : null}
@@ -482,9 +493,7 @@ export const register: Register = on => {
             <Text bold color="yellow">
               気になる点
             </Text>
-            {alerts.map(alert => (
-              <Text color="yellow">・{alert}</Text>
-            ))}
+            {alerts.map(alert => bullet(0, alert, 'yellow'))}
           </Box>
         ) : null}
         {st.state === 'none' ? null : (
@@ -524,13 +533,9 @@ export const register: Register = on => {
           {uncommitted ? <Text>{uncommitted}</Text> : null}
           <Text dimColor={done.main + done.sub === 0}>編集: {edited}</Text>
           <Text dimColor={tally.length === 0}>サブエージェント: {used}</Text>
-          {recent.map(a => (
-            <Text dimColor={!a.isRunning}>
-              {'　・'}
-              {a.type}
-              {a.isRunning ? '（実行中）' : ''}: {a.description}
-            </Text>
-          ))}
+          {recent.map(a =>
+            bullet(1, `${a.type}${a.isRunning ? '（実行中）' : ''}: ${a.description}`, undefined, !a.isRunning),
+          )}
         </Box>
         <Box flexDirection="column">
           <Box gap="sm">
