@@ -11,6 +11,7 @@
 | [ja-reply](plugins/ja-reply) | Claude の報告がほとんど英語だったら、同じターンの中で日本語に書き直させる |
 | [phone-notify](plugins/phone-notify) | 入力待ちで止まったとき、長い作業が終わったとき、エラーで止まったときに、ntfy でスマホへ通知する。ほかの mod の通知もスマホに転送する |
 | [agents-guard](plugins/agents-guard) | AGENTS.md が目安（100行・6,000字）を超えたときや、ルートの CLAUDE.md に @AGENTS.md 以外の中身があるときに知らせる |
+| [rules-panel](plugins/rules-panel) | 今の決まり（Claude Code が読み込んだ CLAUDE.md・AGENTS.md などの要点）と、このセッションの Claude の動き（モデル・effort・権限モード・ブランチ・コミット・サブエージェント）をチャットの横のパネルに出す |
 
 ## インストール
 
