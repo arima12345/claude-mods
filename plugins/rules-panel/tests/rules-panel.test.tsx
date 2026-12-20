@@ -9,6 +9,7 @@ import {
   displayPath,
   docsFromLoaded,
   gist,
+  withoutAsides,
   importsOf,
   modeLabel,
   modelLabel,
@@ -219,6 +220,17 @@ test('the small helpers', async () => {
   expect(modeLabel('someNewMode')).toBe('someNewMode')
   expect(gist('Run the tests. Then stop.')).toBe('Run the tests.')
   expect(gist('Use v2.1.353 or later')).toBe('Use v2.1.353 or later')
+  // Long asides are explanations: the gist leaves them out, short labels and （途中） stay.
+  expect(gist('通知はDiscordでしか受け取れない（メールでも受け取れるようにし、見落とさないため。手間がかかる）')).toBe(
+    '通知はDiscordでしか受け取れない',
+  )
+  expect(gist('Keepaを足すか（足すなら毎日更新されるが、毎月お金がかかる）。粗いと感じてから決める')).toBe('Keepaを足すか。')
+  expect(gist('まとめを確かめ終えていない（合っていないと、あとで読みにくく役に立たない）（途中）')).toBe(
+    'まとめを確かめ終えていない（途中）',
+  )
+  expect(withoutAsides('血統カード（v1.0）で遊べる')).toBe('血統カード（v1.0）で遊べる')
+  expect(withoutAsides('外（中（入れ子の説明がここにある）もまだ続く説明）の後')).toBe('外の後')
+  expect(withoutAsides('閉じない（説明')).toBe('閉じない（説明')
   expect(commitCount('git -C "/c/work/demo" commit -q -F -')).toBe(1)
   expect(commitCount('cd x && git add . && git commit -m "x"')).toBe(1)
   expect(commitCount('git commit -m a && git commit -m b')).toBe(2)
